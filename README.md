@@ -71,3 +71,24 @@ Variables de entorno:
 
 - `GEMINI_API_KEY`: activa el análisis de la foto con IA. Sin ella se usa el modelo local.
 - `ANALYZE_RATE_LIMIT_PER_HOUR`: escaneos por IP por hora en `/api/analyze-food` (30 por defecto).
+- `DATABASE_PATH`: archivo SQLite con cuentas e inventarios (`./data/cuidar.db` por defecto).
+- `AUTH_RATE_LIMIT_PER_15_MIN`: intentos de registro/login por IP cada 15 minutos (20 por defecto).
+
+## Cuentas y datos
+
+- Requiere **Node.js 22.13 o superior** (usa el módulo nativo `node:sqlite`, sin dependencias externas).
+- Las cuentas, sesiones, inventarios e impacto de cada usuario se guardan en SQLite. El archivo
+  tiene que estar en un **disco persistente**: si el hosting borra el disco en cada deploy, se pierden
+  las cuentas. Hacé copias de seguridad periódicas de `data/cuidar.db`.
+- Las contraseñas se guardan con hash `scrypt` y la sesión viaja en una cookie `httpOnly`.
+  En producción la cookie es `Secure`, así que el sitio tiene que servirse por HTTPS.
+- Sin iniciar sesión, la app funciona solo con los datos del navegador.
+- En el hosting estático (Opción A) no hay backend, así que no hay cuentas ni análisis con IA.
+
+## Tests
+
+```bash
+npm test
+```
+
+Cubren el motor de predicción y la API de cuentas. GitHub Actions corre lint, tests y build en cada push.
