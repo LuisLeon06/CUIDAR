@@ -1,15 +1,14 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
-import { z } from 'zod';
 import cookieParser from 'cookie-parser';
 import { CuidarStore } from './server/store.ts';
 import { createAccountRouter } from './server/accountRoutes.ts';
+import { createAnalyzeRouter, createGeminiAnalyzer } from './server/analyzeRoute.ts';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as dotenv from 'dotenv';
-import { GoogleGenAI, Type } from '@google/genai';
 import {
   ARGENTINE_CITIES,
   BOTANICAL_PROFILES,
@@ -44,21 +43,6 @@ function resolveDistPath(): string {
   );
 }
 
-function getGenAIClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.trim() === '') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
 function mapWeatherCodeToSpanish(code: number): string {
   if (code === 0) return 'Despejado';
   if (code === 1 || code === 2) return 'Parcialmente nublado';
@@ -70,28 +54,6 @@ function mapWeatherCodeToSpanish(code: number): string {
   if (code >= 95) return 'Tormenta eléctrica';
   return 'Templado estable';
 }
-
-const analyzeSchema = z.object({
-  imageBase64: z.string().max(4_000_000).optional(),
-  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).default('image/jpeg'),
-  // Interpolated into the model prompt: keep it short and free of line breaks
-  foodName: z
-    .string()
-    .trim()
-    .min(1)
-    .max(60)
-    .regex(/^[^\r\n]*$/)
-    .default('TOMATE'),
-  cutState: z.enum(['Entero', 'Cortado', 'Pelado']).default('Cortado'),
-  ripenessLevel: z.enum(['Verde / Firme', 'Óptimo', 'Maduro', 'Sobremaduro']).default('Maduro'),
-  storageCondition: z
-    .enum(['Heladera (4°C)', 'Alacena fresca (15°C)', 'Temperatura ambiente'])
-    .default('Heladera (4°C)'),
-  hoursSinceCut: z.coerce.number().min(0).max(10000).default(4),
-  ambientTempC: z.coerce.number().min(-30).max(60).default(22),
-  ambientHumidity: z.coerce.number().min(0).max(100).default(64),
-  imageUrl: z.string().max(4_000_000).optional(),
-});
 
 async function startServer() {
   const app = express();
@@ -242,182 +204,8 @@ async function startServer() {
     }
   });
 
-  // 2. AI Visual Food Recognition & Shelf-Life Prediction Endpoint
-  app.post('/api/analyze-food', analyzeLimiter, async (req, res) => {
-    try {
-      const input = analyzeSchema.safeParse(req.body);
-      if (!input.success) {
-        return res.status(400).json({ error: 'Datos de escaneo inválidos.' });
-      }
-      const {
-        imageBase64,
-        mimeType,
-        foodName,
-        cutState,
-        ripenessLevel,
-        storageCondition,
-        hoursSinceCut,
-        ambientTempC,
-        ambientHumidity,
-        imageUrl,
-      } = input.data;
-
-      const basePrediction = computePredictionModel({
-        foodName,
-        cutState,
-        ripenessLevel,
-        storageCondition,
-        hoursSinceCut,
-        ambientTempC,
-        ambientHumidity,
-        imageUrl,
-      });
-
-      const ai = getGenAIClient();
-      if (!ai) {
-        return res.json(basePrediction);
-      }
-
-      const promptText = `Sos el motor de inteligencia bromatológica y visión artificial de CUIDAR (Argentina).
-Analizá el alimento (fruta o verdura) e identificá su estado de conservación.
-Parámetros contextuales reportados:
-- Alimento sugerido o preseleccionado: ${foodName}
-- Estado de corte reportado: ${cutState}
-- Nivel de maduración reportado: ${ripenessLevel}
-- Condición de almacenamiento real: ${storageCondition}
-- Tiempo desde el corte: ${hoursSinceCut} horas
-- Clima exterior de referencia: ${ambientTempC}°C y ${ambientHumidity}% humedad relativa (recordá no confundir clima exterior con temperatura real de almacenamiento).
-
-Devolvé un JSON preciso con nombres argentinos (ej: TOMATE, PALTA HASS, FRUTILLAS, ESPINACA, MORRÓN ROJO, LECHUGA CRIOLLA, BANANA, MANZANA ROJA), variedad regional, categoría ('Verduras', 'Frutas', o 'Hojas verdes'), estado ('Entero', 'Cortado', o 'Pelado'), maduración ('Verde / Firme', 'Óptimo', 'Maduro', o 'Sobremaduro'), horas de vida útil estimada restantes, etiqueta breve de vida útil (ej: '1-2 días'), nivel de riesgo ('Bajo', 'Moderado', 'Elevado'), score de riesgo (10-98), riesgos proyectados a 24h, 48h y 72h (0-100), descripción breve del estado físico, 3 factores de deterioro y 3 recomendaciones personalizadas y accionables.`;
-
-      const parts: any[] = [];
-      if (imageBase64 && typeof imageBase64 === 'string' && imageBase64.length > 50) {
-        const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
-        parts.push({
-          inlineData: {
-            mimeType: mimeType || 'image/jpeg',
-            data: cleanBase64,
-          },
-        });
-      }
-      parts.push({ text: promptText });
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING, description: 'Nombre del alimento en mayúsculas (ej. TOMATE)' },
-              variety: { type: Type.STRING, description: 'Variedad común en Argentina' },
-              category: { type: Type.STRING, description: 'Verduras, Frutas, o Hojas verdes' },
-              cutState: { type: Type.STRING, description: 'Entero, Cortado, o Pelado' },
-              ripenessLevel: { type: Type.STRING, description: 'Verde / Firme, Óptimo, Maduro, o Sobremaduro' },
-              estimatedShelfLife: { type: Type.STRING, description: 'Ej: 1-2 días, 3-4 días' },
-              remainingHours: { type: Type.INTEGER, description: 'Horas restantes estimadas' },
-              riskLevel: { type: Type.STRING, description: 'Bajo, Moderado, o Elevado' },
-              riskScore: { type: Type.INTEGER, description: '0 a 100' },
-              risk24h: { type: Type.INTEGER, description: 'Riesgo a 24h (0-100)' },
-              risk48h: { type: Type.INTEGER, description: 'Riesgo a 48h (0-100)' },
-              risk72h: { type: Type.INTEGER, description: 'Riesgo a 72h (0-100)' },
-              physicalState: { type: Type.STRING, description: 'Estado físico observado en 1 oración clara' },
-              temperatureOptimal: { type: Type.STRING, description: 'Rango óptimo de temperatura en °C' },
-              humidityOptimal: { type: Type.STRING, description: 'Rango óptimo de humedad en %' },
-              deteriorationFactors: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: '3 factores clave que afectan su deterioro',
-              },
-              recommendations: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: '3 recomendaciones prácticas de conservación y consumo',
-              },
-              estimatedWeightKg: { type: Type.NUMBER, description: 'Peso estimado en kg (ej. 0.35)' },
-              estimatedValueArs: { type: Type.INTEGER, description: 'Valor estimado en pesos argentinos ARS' },
-            },
-          },
-        },
-      });
-
-      const rawJson = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(rawJson);
-
-      const validCategory: FoodCategory =
-        parsed.category === 'Frutas' || parsed.category === 'Hojas verdes' || parsed.category === 'Verduras'
-          ? parsed.category
-          : basePrediction.category;
-
-      const validCut: CutState =
-        parsed.cutState === 'Entero' || parsed.cutState === 'Cortado' || parsed.cutState === 'Pelado'
-          ? parsed.cutState
-          : basePrediction.cutState;
-
-      const validRipeness: RipenessState =
-        parsed.ripenessLevel === 'Verde / Firme' ||
-        parsed.ripenessLevel === 'Óptimo' ||
-        parsed.ripenessLevel === 'Maduro' ||
-        parsed.ripenessLevel === 'Sobremaduro'
-          ? parsed.ripenessLevel
-          : basePrediction.analysis.ripenessLevel;
-
-      const enrichedResult: FoodAnalysisResult = {
-        ...basePrediction,
-        name: (parsed.name || basePrediction.name).toUpperCase(),
-        variety: parsed.variety || basePrediction.variety,
-        category: validCategory,
-        cutState: validCut,
-        estimatedShelfLife: parsed.estimatedShelfLife || basePrediction.estimatedShelfLife,
-        remainingHours: Number(parsed.remainingHours) || basePrediction.remainingHours,
-        riskLevel:
-          parsed.riskLevel === 'Bajo' || parsed.riskLevel === 'Moderado' || parsed.riskLevel === 'Elevado'
-            ? parsed.riskLevel
-            : basePrediction.riskLevel,
-        riskScore: Math.min(98, Math.max(8, Number(parsed.riskScore) || basePrediction.riskScore)),
-        horizon: {
-          risk24h: Math.min(99, Math.max(5, Number(parsed.risk24h) || basePrediction.horizon.risk24h)),
-          risk48h: Math.min(99, Math.max(12, Number(parsed.risk48h) || basePrediction.horizon.risk48h)),
-          risk72h: Math.min(100, Math.max(20, Number(parsed.risk72h) || basePrediction.horizon.risk72h)),
-        },
-        analysis: {
-          ...basePrediction.analysis,
-          ripenessLevel: validRipeness,
-          physicalState: parsed.physicalState || basePrediction.analysis.physicalState,
-          temperatureOptimal: parsed.temperatureOptimal || basePrediction.analysis.temperatureOptimal,
-          humidityOptimal: parsed.humidityOptimal || basePrediction.analysis.humidityOptimal,
-          deteriorationFactors:
-            Array.isArray(parsed.deteriorationFactors) && parsed.deteriorationFactors.length > 0
-              ? parsed.deteriorationFactors.slice(0, 4)
-              : basePrediction.analysis.deteriorationFactors,
-        },
-        recommendations:
-          Array.isArray(parsed.recommendations) && parsed.recommendations.length > 0
-            ? parsed.recommendations.slice(0, 4)
-            : basePrediction.recommendations,
-        estimatedWeightKg: Number(parsed.estimatedWeightKg) || basePrediction.estimatedWeightKg,
-        estimatedValueArs: Number(parsed.estimatedValueArs) || basePrediction.estimatedValueArs,
-        imageUrl: imageBase64 || imageUrl || basePrediction.imageUrl,
-        analysisSource: 'ia',
-      };
-
-      res.json(enrichedResult);
-    } catch (error: any) {
-      console.error('Error in /api/analyze-food:', error?.message || error);
-      const fallback = computePredictionModel({
-        foodName: req.body?.foodName || 'TOMATE',
-        cutState: (req.body?.cutState as CutState) || 'Cortado',
-        ripenessLevel: (req.body?.ripenessLevel as RipenessState) || 'Maduro',
-        storageCondition: (req.body?.storageCondition as StorageCondition) || 'Heladera (4°C)',
-        hoursSinceCut: Number(req.body?.hoursSinceCut) || 4,
-        ambientTempC: Number(req.body?.ambientTempC) || 22,
-        ambientHumidity: Number(req.body?.ambientHumidity) || 64,
-        imageUrl: req.body?.imageBase64 || req.body?.imageUrl,
-      });
-      res.json(fallback);
-    }
-  });
+  // 2. Photo analysis with a vision model, or a manual estimate when no photo is sent
+  app.use('/api', createAnalyzeRouter(createGeminiAnalyzer(), analyzeLimiter));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Recurso no encontrado.' });

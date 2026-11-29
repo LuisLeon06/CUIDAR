@@ -52,7 +52,7 @@ En este modo no hay servidor Node: la app usa sus respaldos locales
    - Build command: `npm run build`
    - Start command: `npm start`
    - Node version: 18 o superior
-3. (Opcional) agregá la variable de entorno `GEMINI_API_KEY`.
+3. Agregá la variable de entorno `GEMINI_API_KEY` (sin ella no hay escaneo de fotos, solo estimación manual).
 
 El servidor usa el puerto que define Hostinger (`PORT`) y sirve la API completa.
 
@@ -69,7 +69,8 @@ y cargá `GEMINI_API_KEY` cuando lo pida. Render compila con `npm run build` y a
 
 Variables de entorno:
 
-- `GEMINI_API_KEY`: activa el análisis de la foto con IA. Sin ella se usa el modelo local.
+- `GEMINI_API_KEY`: necesaria para escanear. La IA identifica el alimento y su estado a partir de la foto. Sin ella el escaneo de fotos responde que no está disponible (no se simula) y solo queda la "Estimación manual", que no usa foto.
+- `GEMINI_MODEL` (opcional): modelo de visión a usar.
 - `ANALYZE_RATE_LIMIT_PER_HOUR`: escaneos por IP por hora en `/api/analyze-food` (30 por defecto).
 - `DATABASE_PATH`: archivo SQLite con cuentas e inventarios (`./data/cuidar.db` por defecto).
 - `AUTH_RATE_LIMIT_PER_15_MIN`: intentos de registro/login por IP cada 15 minutos (20 por defecto).

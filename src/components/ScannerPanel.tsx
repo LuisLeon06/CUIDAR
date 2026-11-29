@@ -45,6 +45,9 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
   const [scanStageText, setScanStageText] = useState('Reconociendo estructura celular...');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  // null until the server answers; false when it has no vision model configured
+  const [aiVision, setAiVision] = useState<boolean | null>(null);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<FoodAnalysisResult | null>(null);
 
@@ -68,6 +71,8 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
 
   const activeReferenceTempC =
     thermalMode === 'local' ? weather.temperature : indoorAmbientTempC;
+  const effectiveStorage: StorageCondition =
+    thermalMode === 'ambiente' ? 'Temperatura ambiente' : storageCondition;
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -81,6 +86,13 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
     return () => {
       stopCamera();
     };
+  }, []);
+
+  useEffect(() => {
+    fetch('/api/capabilities')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => setAiVision(data ? data.aiVision === true : false))
+      .catch(() => setAiVision(false));
   }, []);
 
   const startCamera = async () => {
@@ -99,9 +111,8 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
       }, 60);
     } catch {
       setCameraError(
-        'Cámara no disponible en este entorno. Ejecutando análisis inteligente sobre muestra óptica calibrada.'
+        'No pudimos acceder a la cámara. Revisá los permisos del navegador o subí una fotografía.'
       );
-      await executeScanAnalysis();
     }
   };
 
@@ -118,88 +129,86 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
     return canvas.toDataURL('image/jpeg', 0.84);
   };
 
-  const executeScanAnalysis = async (customBase64?: string, customMime?: string) => {
+  // Scans a real photo with the vision model. There is no fallback: a failed scan is reported as such.
+  const executeScanAnalysis = async (photo: string, mime = 'image/jpeg') => {
+    setScanError(null);
+    setCameraError(null);
     setIsScanning(true);
-    setScanStageText('Identificando morfología y epidermis...');
-
-    const stageTimer1 = setTimeout(() => {
-      setScanStageText(
-        `Calibrando con Temp. ${
-          thermalMode === 'local' ? 'Local' : 'Ambiente'
-        } (${activeReferenceTempC}°C)...`
-      );
-    }, 550);
-    const stageTimer2 = setTimeout(() => {
-      setScanStageText('Calculando curva de deterioro 24h · 48h · 72h...');
-    }, 1100);
-
-    const capturedBase64 = customBase64 || captureFrameBase64();
+    setScanStageText('Enviando la foto...');
+    const stageTimer = setTimeout(() => {
+      setScanStageText('La IA está analizando la imagen...');
+    }, 700);
     if (cameraActive) {
       stopCamera();
     }
-
-    const profile = BOTANICAL_PROFILES[selectedPresetKey] || BOTANICAL_PROFILES.tomate;
-    const targetFoodName = customFoodName.trim() || profile.name;
-    const visualUrl = capturedBase64 || previewImage || profile.defaultImageUrl;
-
-    const effectiveStorage: StorageCondition =
-      thermalMode === 'ambiente' ? 'Temperatura ambiente' : storageCondition;
-    const effectiveHours = cutState === 'Entero' ? 0 : hoursSinceCut;
+    setPreviewImage(photo);
 
     try {
-      const [response] = await Promise.all([
-        fetch('/api/analyze-food', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            imageBase64: capturedBase64 || previewImage || undefined,
-            mimeType: customMime || 'image/jpeg',
-            foodName: targetFoodName,
-            cutState,
-            ripenessLevel,
-            storageCondition: effectiveStorage,
-            hoursSinceCut: effectiveHours,
-            ambientTempC: activeReferenceTempC,
-            ambientHumidity: weather.humidity,
-            imageUrl: visualUrl,
-          }),
+      const response = await fetch('/api/analyze-food', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: photo,
+          mimeType: mime,
+          storageCondition: effectiveStorage,
+          hoursSinceCut,
+          ambientTempC: activeReferenceTempC,
+          ambientHumidity: weather.humidity,
         }),
-        new Promise((resolve) => setTimeout(resolve, 1500)),
-      ]);
-
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data: FoodAnalysisResult = await response.json();
-      if (!data || !data.name) throw new Error('Respuesta inválida');
-      setScanResult(data);
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        setScanError(
+          data?.error ||
+            (response.status === 404
+              ? 'Este sitio no tiene servidor de análisis. Podés usar la estimación manual.'
+              : 'No pudimos analizar la foto. Probá de nuevo.')
+        );
+        return;
+      }
+      if (!data?.name) throw new Error('Respuesta inválida');
+      setScanResult(data as FoodAnalysisResult);
       onScanCompleted();
     } catch {
-      // Backend not available (e.g. static hosting): run the local prediction engine
-      const localResult = computePredictionModel({
-        foodName: targetFoodName,
-        cutState,
-        ripenessLevel,
-        storageCondition: effectiveStorage,
-        hoursSinceCut: effectiveHours,
-        ambientTempC: activeReferenceTempC,
-        ambientHumidity: weather.humidity,
-        imageUrl: visualUrl,
-      });
-      setScanResult(localResult);
-      onScanCompleted();
+      setScanError('No hay conexión con el servidor. Probá de nuevo o usá la estimación manual.');
     } finally {
-      clearTimeout(stageTimer1);
-      clearTimeout(stageTimer2);
+      clearTimeout(stageTimer);
       setIsScanning(false);
     }
   };
 
+  // Photo-less estimate from what the user selects. Always labelled as a local estimate.
+  const runManualEstimate = () => {
+    const profile = BOTANICAL_PROFILES[selectedPresetKey] || BOTANICAL_PROFILES.tomate;
+    setScanError(null);
+    setScanResult(
+      computePredictionModel({
+        foodName: customFoodName.trim() || profile.name,
+        cutState,
+        ripenessLevel,
+        storageCondition: effectiveStorage,
+        hoursSinceCut: cutState === 'Entero' ? 0 : hoursSinceCut,
+        ambientTempC: activeReferenceTempC,
+        ambientHumidity: weather.humidity,
+        imageUrl: profile.defaultImageUrl,
+      })
+    );
+    onScanCompleted();
+  };
+
   const handlePrimaryScanClick = async () => {
     if (cameraActive) {
-      await executeScanAnalysis();
+      const frame = captureFrameBase64();
+      if (frame) {
+        await executeScanAnalysis(frame);
+      } else {
+        setScanError('La cámara todavía no está lista. Esperá un segundo y volvé a tocar.');
+      }
     } else if (previewImage) {
       await executeScanAnalysis(previewImage);
     } else {
-      await executeScanAnalysis();
+      setScanError(null);
+      await startCamera();
     }
   };
 
@@ -212,7 +221,6 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
       if (original) {
         const base64Str = await compressImageDataUrl(original, 1024, 0.7);
         const mime = base64Str === original ? file.type || 'image/jpeg' : 'image/jpeg';
-        setPreviewImage(base64Str);
         await executeScanAnalysis(base64Str, mime);
       }
     };
@@ -362,16 +370,15 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
                     muted
                     className="absolute inset-0 w-full h-full object-cover"
                   />
-                ) : (
+                ) : previewImage ? (
                   <img
-                    src={previewImage || selectedProfile.defaultImageUrl}
-                    alt={activeDisplayName}
-                    referrerPolicy="no-referrer"
+                    src={previewImage}
+                    alt="Foto a analizar"
                     className={`absolute inset-0 w-full h-full object-cover transition-all duration-700 ${
-                      isScanning ? 'scale-105 opacity-55' : 'opacity-30 hover:opacity-45'
+                      isScanning ? 'scale-105 opacity-55' : 'opacity-45'
                     }`}
                   />
-                )}
+                ) : null}
 
                 {/* Dark botanical vignette */}
                 <div className="absolute inset-0 bg-radial from-[#0A0A0A]/40 via-[#0A0A0A]/65 to-[#0A0A0A]/90" />
@@ -403,13 +410,17 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
                       ? 'Analizando...'
                       : cameraActive
                       ? 'Capturar y analizar'
+                      : previewImage
+                      ? 'Analizar de nuevo'
                       : 'Escanear alimento'}
                   </span>
 
                   <span className="mt-1 text-xs text-[#A8C4AE] max-w-[210px] leading-snug">
                     {isScanning
                       ? scanStageText
-                      : `${activeDisplayName} · ${cutState} · ${activeReferenceTempC}°C`}
+                      : cameraActive
+                      ? 'Apuntá a la fruta o verdura'
+                      : 'Sacá o subí una foto del alimento'}
                   </span>
                 </button>
               </div>
@@ -417,6 +428,17 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
 
             {cameraError && (
               <p className="mt-2 text-xs text-[#A8C4AE] max-w-xs">{cameraError}</p>
+            )}
+            {scanError && (
+              <p role="alert" className="mt-2 text-xs text-[#F28B82] max-w-xs">
+                {scanError}
+              </p>
+            )}
+            {aiVision === false && !scanError && (
+              <p className="mt-2 text-xs text-[#A0AAA4] max-w-xs">
+                El análisis de fotos con IA no está disponible en este servidor. Podés usar la
+                estimación manual.
+              </p>
             )}
 
             {/* Secondary Actions: Subir fotografía + Activar cámara en vivo + Calibrar muestra */}
@@ -454,10 +476,10 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
                 type="button"
                 onClick={() => setShowCalibration(!showCalibration)}
                 className="min-h-[44px] px-3.5 py-2.5 rounded-xl border border-[#1C1F1E] bg-[#0A0A0A]/70 hover:border-[#6FBF94]/35 text-xs font-medium text-[#A0AAA4] hover:text-[#F8F8F3] flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
-                title="Seleccionar muestra o estado físico de prueba"
+                title="Estimar sin foto, eligiendo el alimento y su estado"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 text-[#6FBF94]" />
-                <span>Elegir alimento / estado</span>
+                <span>Estimación manual</span>
               </button>
             </div>
 
@@ -589,6 +611,14 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
                     />
                   </div>
                 )}
+
+                <button
+                  type="button"
+                  onClick={runManualEstimate}
+                  className="w-full rounded-xl border border-[#6FBF94]/40 py-2.5 text-xs font-medium text-[#6FBF94] hover:bg-[#6FBF94]/10 transition-colors"
+                >
+                  Calcular estimación manual (sin foto)
+                </button>
               </div>
             )}
           </ScrollReveal>
