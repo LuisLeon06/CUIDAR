@@ -64,56 +64,7 @@ const DEFAULT_WEATHER: ArgentineCityWeather = {
   updatedAt: new Date().toISOString(),
 };
 
-const INITIAL_INVENTORY: FoodAnalysisResult[] = [
-  computePredictionModel({
-    foodName: 'TOMATE',
-    variety: 'Tomate Redondo Platense',
-    category: 'Verduras',
-    cutState: 'Cortado',
-    ripenessLevel: 'Maduro',
-    storageCondition: 'Heladera (4°C)',
-    hoursSinceCut: 6,
-    ambientTempC: 22,
-    ambientHumidity: 64,
-    imageUrl: BOTANICAL_PROFILES.tomate.defaultImageUrl,
-  }),
-  computePredictionModel({
-    foodName: 'PALTA HASS',
-    variety: 'Palta Hass Tucumana',
-    category: 'Frutas',
-    cutState: 'Cortado',
-    ripenessLevel: 'Óptimo',
-    storageCondition: 'Heladera (4°C)',
-    hoursSinceCut: 3,
-    ambientTempC: 22,
-    ambientHumidity: 64,
-    imageUrl: BOTANICAL_PROFILES.palta.defaultImageUrl,
-  }),
-  computePredictionModel({
-    foodName: 'FRUTILLAS',
-    variety: 'Frutilla de Coronda',
-    category: 'Frutas',
-    cutState: 'Entero',
-    ripenessLevel: 'Maduro',
-    storageCondition: 'Heladera (4°C)',
-    hoursSinceCut: 0,
-    ambientTempC: 22,
-    ambientHumidity: 64,
-    imageUrl: BOTANICAL_PROFILES.frutilla.defaultImageUrl,
-  }),
-  computePredictionModel({
-    foodName: 'ESPINACA',
-    variety: 'Espinaca Orgánica de Hoja',
-    category: 'Hojas verdes',
-    cutState: 'Entero',
-    ripenessLevel: 'Óptimo',
-    storageCondition: 'Heladera (4°C)',
-    hoursSinceCut: 0,
-    ambientTempC: 22,
-    ambientHumidity: 64,
-    imageUrl: BOTANICAL_PROFILES.espinaca.defaultImageUrl,
-  }),
-];
+const INITIAL_INVENTORY: FoodAnalysisResult[] = [];
 
 const INITIAL_IMPACT: ImpactMetrics = {
   savedArs: 0,
@@ -223,26 +174,66 @@ export default function App() {
     }
   }, []);
 
-  // Sync with backend state on initial load
+  // True once the signed-in account's saved state has been loaded, so local changes can be pushed back
+  const [serverSynced, setServerSynced] = useState(false);
+
+  const loadAccountState = useCallback(async () => {
+    try {
+      const res = await fetch('/api/state');
+      if (!res.ok) return;
+      const data = await res.json();
+      // A brand-new account has no saved state: keep what the visitor already tracked on this device
+      if (data?.state) {
+        setInventory(data.state.inventory);
+        if (data.state.impact) setImpact(data.state.impact);
+        setTotalScansCount(data.state.totalScansCount);
+      }
+      setServerSynced(true);
+    } catch {
+      // offline: keep working with local data
+    }
+  }, []);
+
+  // Restore the cookie session on load
   useEffect(() => {
-    fetch('/api/state')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.inventory && !localStorage.getItem(STORAGE_KEY_INVENTORY)) {
-          setInventory(data.inventory);
-        }
-        if (data?.impact && !localStorage.getItem(STORAGE_KEY_IMPACT)) {
-          setImpact(data.impact);
-        }
-        if (
-          typeof data?.totalScansCount === 'number' &&
-          !localStorage.getItem(STORAGE_KEY_SCANS_COUNT)
-        ) {
-          setTotalScansCount(data.totalScansCount);
+    fetch('/api/auth/me')
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = await res.json();
+        setUser(data.user);
+        if (data.user) {
+          localStorage.setItem(STORAGE_KEY_AUTH_USER, JSON.stringify(data.user));
+          await loadAccountState();
+        } else {
+          localStorage.removeItem(STORAGE_KEY_AUTH_USER);
         }
       })
       .catch(() => {});
-  }, []);
+  }, [loadAccountState]);
+
+  // Persist the signed-in account's state on the server
+  useEffect(() => {
+    if (!user || !serverSynced) return;
+    const timer = setTimeout(async () => {
+      try {
+        const items = await Promise.all(
+          inventory.map(async (item) =>
+            item.imageUrl.length > 150_000
+              ? { ...item, imageUrl: await compressImageDataUrl(item.imageUrl, 320, 0.6) }
+              : item
+          )
+        );
+        await fetch('/api/state', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ inventory: items, impact, totalScansCount }),
+        });
+      } catch {
+        // offline: local copy stays current and is pushed on the next change
+      }
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [user?.id, serverSynced, inventory, impact, totalScansCount]);
 
   useEffect(() => {
     try {
@@ -295,18 +286,6 @@ export default function App() {
         })
       );
 
-      try {
-        await fetch('/api/inventory/recalculate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ambientTempC: newWeather.temperature,
-            ambientHumidity: newWeather.humidity,
-          }),
-        });
-      } catch {
-        // local state updated
-      }
     },
     []
   );
@@ -406,9 +385,15 @@ export default function App() {
     } catch {
       // ignore
     }
+    if (!serverSynced) loadAccountState();
   };
 
   const handleLogout = () => {
+    fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    setServerSynced(false);
+    setInventory([]);
+    setImpact(INITIAL_IMPACT);
+    setTotalScansCount(0);
     setUser(null);
     try {
       localStorage.removeItem(STORAGE_KEY_AUTH_USER);
@@ -440,15 +425,6 @@ export default function App() {
       ...prev,
       itemsTrackedCount: prev.itemsTrackedCount + 1,
     }));
-    try {
-      await fetch('/api/inventory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(item),
-      });
-    } catch {
-      // local state already updated
-    }
   };
 
   // Update an inventory item's conservation condition or cut state in place
@@ -489,19 +465,6 @@ export default function App() {
       prev.map((item) => (item.id === id ? updatedItem : item))
     );
 
-    try {
-      await fetch(`/api/inventory/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...updates,
-          ambientTempC: weather.temperature,
-          ambientHumidity: weather.humidity,
-        }),
-      });
-    } catch {
-      // local state already updated
-    }
   };
 
   const handleConsumeItem = async (id: string) => {
@@ -540,24 +503,10 @@ export default function App() {
       };
     });
 
-    try {
-      await fetch(`/api/inventory/${encodeURIComponent(id)}/consume`, {
-        method: 'POST',
-      });
-    } catch {
-      // local state already updated
-    }
   };
 
   const handleDeleteItem = async (id: string) => {
     setInventory((prev) => prev.filter((i) => i.id !== id));
-    try {
-      await fetch(`/api/inventory/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-    } catch {
-      // local state already updated
-    }
   };
 
   const navItems: { id: NavSection; label: string; icon: typeof Home }[] = [

@@ -8,3 +8,7 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# SQLite database (user data)
+data/
+dev-dist/

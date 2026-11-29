@@ -13,6 +13,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { ARGENTINE_CITIES } from '../lib/predictionEngine.ts';
+import { LegalModal } from './LegalModal.tsx';
 
 export const CUIDAR_LOGO_PATH = '/assets/aistudio/image_a0e700f8.png';
 
@@ -124,6 +125,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [justRegistered, setJustRegistered] = useState(false);
   const [profileSavedToast, setProfileSavedToast] = useState(false);
+  const [showLegal, setShowLegal] = useState(false);
 
   if (!isOpen) return null;
 
@@ -157,14 +159,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
-      const authenticatedUser: CuidarUser = data.user || {
-        name:
-          name.trim() ||
-          (email.includes('@') ? email.split('@')[0] : 'Usuario CUIDAR'),
-        email: email.trim(),
-        cityName: cityPreset.name,
-        registeredAt: new Date().toISOString(),
-      };
+      const authenticatedUser: CuidarUser = data.user;
 
       if (mode === 'registro' && onSelectCityId) {
         onSelectCityId(selectedCityId);
@@ -178,21 +173,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         onClose();
       }, 900);
     } catch {
-      const fallbackUser: CuidarUser = {
-        name:
-          name.trim() ||
-          (email.includes('@') ? email.split('@')[0] : 'Usuario CUIDAR'),
-        email: email.trim() || 'usuario@cuidar.ar',
-        cityName: cityPreset.name,
-        registeredAt: new Date().toISOString(),
-      };
-      setJustRegistered(true);
+      setErrorMsg('No se pudo conectar con el servidor. Revisá tu conexión.');
       setIsSubmitting(false);
-      setTimeout(() => {
-        onSuccessAuth(fallbackUser);
-        setJustRegistered(false);
-        onClose();
-      }, 900);
     }
   };
 
@@ -208,34 +190,38 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: user.email,
           name: name.trim() || user.name,
           cityName: cityPreset.name,
         }),
       });
       const data = await res.json();
-      const updatedUser: CuidarUser = data?.user || {
-        ...user,
-        name: name.trim() || user.name,
-        cityName: cityPreset.name,
-      };
-      onSuccessAuth(updatedUser);
+      if (!res.ok) {
+        setErrorMsg(data?.error || 'No se pudo guardar el perfil.');
+        return;
+      }
+      setErrorMsg(null);
+      onSuccessAuth(data.user);
       if (onSelectCityId) {
         onSelectCityId(selectedCityId);
       }
       setProfileSavedToast(true);
       setTimeout(() => setProfileSavedToast(false), 2000);
     } catch {
-      onSuccessAuth({
-        ...user,
-        name: name.trim() || user.name,
-        cityName: cityPreset.name,
-      });
-      if (onSelectCityId) {
-        onSelectCityId(selectedCityId);
-      }
-      setProfileSavedToast(true);
-      setTimeout(() => setProfileSavedToast(false), 2000);
+      setErrorMsg('No se pudo conectar con el servidor. Revisá tu conexión.');
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!window.confirm('¿Eliminar tu cuenta y todos tus datos? Esta acción no se puede deshacer.')) {
+      return;
+    }
+    try {
+      const res = await fetch('/api/auth/account', { method: 'DELETE' });
+      if (!res.ok) throw new Error();
+      onLogout();
+      onClose();
+    } catch {
+      setErrorMsg('No se pudo eliminar la cuenta. Probá de nuevo.');
     }
   };
 
@@ -347,6 +333,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Cerrar sesión</span>
+              </button>
+            </div>
+            {errorMsg && (
+              <p className="text-xs text-[#F28B82] text-center">{errorMsg}</p>
+            )}
+            <div className="flex items-center justify-between text-[11px] text-[#A0AAA4]">
+              <button
+                type="button"
+                onClick={() => setShowLegal(true)}
+                className="underline hover:text-[#F8F8F3] cursor-pointer"
+              >
+                Privacidad y términos
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteAccount}
+                className="underline hover:text-[#F28B82] cursor-pointer"
+              >
+                Eliminar mi cuenta
               </button>
             </div>
           </form>
@@ -472,7 +477,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <input
                   type="password"
                   required
-                  minLength={4}
+                  minLength={mode === 'registro' ? 8 : 1}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
@@ -494,9 +499,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   : 'Ingresar a mi cuenta'}
               </span>
             </button>
+            <p className="text-[11px] text-[#A0AAA4] text-center">
+              Al continuar aceptás los{' '}
+              <button
+                type="button"
+                onClick={() => setShowLegal(true)}
+                className="underline hover:text-[#F8F8F3] cursor-pointer"
+              >
+                Términos y la Política de privacidad
+              </button>
+              .
+            </p>
           </form>
         )}
       </div>
+      {showLegal && <LegalModal onClose={() => setShowLegal(false)} />}
     </div>
   );
 };

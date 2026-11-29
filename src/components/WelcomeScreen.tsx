@@ -140,7 +140,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           inventory.reduce((acc, item) => acc + Math.max(10, 100 - item.riskScore), 0) /
             inventory.length
         )
-      : 92;
+      : null;
 
   const avgRemainingHours =
     inventory.length > 0
@@ -148,7 +148,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           inventory.reduce((acc, item) => acc + item.remainingHours, 0) /
             inventory.length
         )
-      : 72;
+      : null;
 
   return (
     <div className="w-full max-w-[1440px] mx-auto px-5 sm:px-10 lg:px-14 py-8 space-y-9">
@@ -220,7 +220,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 </span>
               </div>
               <p className="mt-2 text-[11px] text-[#A0AAA4]">
-                Nuevo escaneo óptico → <strong className="text-[#F8F8F3] font-mono-tabular">97.8%</strong>
+                Tocá para hacer un nuevo escaneo →
               </p>
             </button>
           </ScrollReveal>
@@ -238,7 +238,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               </div>
               <div className="mt-3 flex items-baseline">
                 <span className="text-3xl font-mono-tabular font-bold text-[#F8F8F3]">
-                  {avgFreshnessIndex}
+                  {avgFreshnessIndex ?? '—'}
                 </span>
                 <span className="text-xs font-mono-tabular text-[#6FBF94] ml-1.5">
                   / 100
@@ -288,7 +288,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               </div>
               <div className="mt-3 flex items-baseline">
                 <span className="text-3xl font-mono-tabular font-bold text-[#A8C4AE]">
-                  {avgRemainingHours}
+                  {avgRemainingHours ?? '—'}
                 </span>
                 <span className="text-xs font-mono-tabular text-[#A0AAA4] ml-1.5">
                   horas prom.
@@ -314,7 +314,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 Últimos diagnósticos de escaneo
               </h3>
               <p className="text-xs text-[#A0AAA4]">
-                Seleccioná cualquier alimento para inspeccionar o actualizar su estado en el inventario.
+                {inventory.length > 0
+                  ? 'Seleccioná cualquier alimento para inspeccionar o actualizar su estado en el inventario.'
+                  : 'Todavía no guardaste alimentos. Escaneá el primero para empezar a cuidarlo.'}
               </p>
             </div>
             <button

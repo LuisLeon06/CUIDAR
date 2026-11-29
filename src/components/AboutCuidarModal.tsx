@@ -182,7 +182,7 @@ export const AboutCuidarModal: React.FC<AboutCuidarModalProps> = ({
                   • <strong className="text-[#F8F8F3]">Telemetría Climática:</strong> API <code className="text-[#6FBF94]">Open-Meteo</code> en tiempo real con geolocalización GPS y presets de regiones argentinas (CABA, Córdoba, Rosario, Mendoza, Tucumán, Bariloche, Mar del Plata, Salta).
                 </p>
                 <p className="mt-1 text-[#A0AAA4]">
-                  • <strong className="text-[#F8F8F3]">Persistencia Híbrida:</strong> API REST modular en Express (<code className="text-[#6FBF94]">/api/analyze-food</code>, <code className="text-[#6FBF94]">/api/weather</code>, <code className="text-[#6FBF94]">/api/inventory</code>) sincronizada con almacenamiento local offline-first.
+                  • <strong className="text-[#F8F8F3]">Persistencia Híbrida:</strong> API REST modular en Express (<code className="text-[#6FBF94]">/api/analyze-food</code>, <code className="text-[#6FBF94]">/api/weather</code>, <code className="text-[#6FBF94]">/api/state</code>) sincronizada con almacenamiento local offline-first.
                 </p>
               </div>
             </div>

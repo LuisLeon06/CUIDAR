@@ -1,5 +1,10 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
+import helmet from 'helmet';
+import { z } from 'zod';
+import cookieParser from 'cookie-parser';
+import { CuidarStore } from './server/store.ts';
+import { createAccountRouter } from './server/accountRoutes.ts';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -66,87 +71,53 @@ function mapWeatherCodeToSpanish(code: number): string {
   return 'Templado estable';
 }
 
-interface StoredUserAccount {
-  id: string;
-  name: string;
-  email: string;
-  password: string;
-  cityName: string;
-  registeredAt: string;
-}
-
-const serverUsers = new Map<string, StoredUserAccount>();
-
-let serverTotalScansCount = 0;
-
-// Initial seeded inventory with realistic Argentine produce
-let serverInventory: FoodAnalysisResult[] = [
-  computePredictionModel({
-    foodName: 'TOMATE',
-    variety: 'Tomate Redondo Platense',
-    category: 'Verduras',
-    cutState: 'Cortado',
-    ripenessLevel: 'Maduro',
-    storageCondition: 'Heladera (4°C)',
-    hoursSinceCut: 6,
-    ambientTempC: 22,
-    ambientHumidity: 64,
-    imageUrl: BOTANICAL_PROFILES.tomate.defaultImageUrl,
-  }),
-  computePredictionModel({
-    foodName: 'PALTA HASS',
-    variety: 'Palta Hass Tucumana',
-    category: 'Frutas',
-    cutState: 'Cortado',
-    ripenessLevel: 'Óptimo',
-    storageCondition: 'Heladera (4°C)',
-    hoursSinceCut: 3,
-    ambientTempC: 22,
-    ambientHumidity: 64,
-    imageUrl: BOTANICAL_PROFILES.palta.defaultImageUrl,
-  }),
-  computePredictionModel({
-    foodName: 'FRUTILLAS',
-    variety: 'Frutilla de Coronda',
-    category: 'Frutas',
-    cutState: 'Entero',
-    ripenessLevel: 'Maduro',
-    storageCondition: 'Heladera (4°C)',
-    hoursSinceCut: 0,
-    ambientTempC: 22,
-    ambientHumidity: 64,
-    imageUrl: BOTANICAL_PROFILES.frutilla.defaultImageUrl,
-  }),
-  computePredictionModel({
-    foodName: 'ESPINACA',
-    variety: 'Espinaca Orgánica de Hoja',
-    category: 'Hojas verdes',
-    cutState: 'Entero',
-    ripenessLevel: 'Óptimo',
-    storageCondition: 'Heladera (4°C)',
-    hoursSinceCut: 0,
-    ambientTempC: 22,
-    ambientHumidity: 64,
-    imageUrl: BOTANICAL_PROFILES.espinaca.defaultImageUrl,
-  }),
-];
-
-let serverImpact: ImpactMetrics = {
-  savedArs: 0,
-  savedKg: 0,
-  avoidedWastePercent: 0,
-  itemsConsumedCount: 0,
-  itemsTrackedCount: serverInventory.length,
-  co2AvoidedKg: 0,
-  waterSavedLiters: 0,
-  recentActions: [],
-};
+const analyzeSchema = z.object({
+  imageBase64: z.string().max(4_000_000).optional(),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).default('image/jpeg'),
+  // Interpolated into the model prompt: keep it short and free of line breaks
+  foodName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .regex(/^[^\r\n]*$/)
+    .default('TOMATE'),
+  cutState: z.enum(['Entero', 'Cortado', 'Pelado']).default('Cortado'),
+  ripenessLevel: z.enum(['Verde / Firme', 'Óptimo', 'Maduro', 'Sobremaduro']).default('Maduro'),
+  storageCondition: z
+    .enum(['Heladera (4°C)', 'Alacena fresca (15°C)', 'Temperatura ambiente'])
+    .default('Heladera (4°C)'),
+  hoursSinceCut: z.coerce.number().min(0).max(10000).default(4),
+  ambientTempC: z.coerce.number().min(-30).max(60).default(22),
+  ambientHumidity: z.coerce.number().min(0).max(100).default(64),
+  imageUrl: z.string().max(4_000_000).optional(),
+});
 
 async function startServer() {
   const app = express();
   // Render/Railway/Hostinger sit behind one reverse proxy: needed for per-client rate limiting
   app.set('trust proxy', 1);
+  app.use(
+    helmet({
+      // Vite's dev server injects inline scripts; the policy only applies to the production build
+      contentSecurityPolicy: IS_PRODUCTION
+        ? {
+            directives: {
+              defaultSrc: ["'self'"],
+              scriptSrc: ["'self'"],
+              styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+              fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+              imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+              mediaSrc: ["'self'", 'blob:'],
+              connectSrc: ["'self'", 'https:'],
+              workerSrc: ["'self'"],
+            },
+          }
+        : false,
+    })
+  );
   app.use(express.json({ limit: '4mb' }));
+  app.use(cookieParser());
 
   const analyzeLimiter = rateLimit({
     windowMs: 60 * 60 * 1000,
@@ -156,124 +127,11 @@ async function startServer() {
     message: { error: 'Alcanzaste el límite de escaneos por hora. Probá de nuevo más tarde.' },
   });
 
-  // 0. Real Authentication & Profile Endpoints
-  app.post('/api/auth/register', (req, res) => {
-    const { name, email, password, cityName } = req.body || {};
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      return res.status(400).json({ error: 'Ingresá un correo electrónico válido.' });
-    }
-    if (!password || String(password).length < 4) {
-      return res
-        .status(400)
-        .json({ error: 'La contraseña debe tener al menos 4 caracteres.' });
-    }
-
-    const displayName =
-      String(name || '').trim() || cleanEmail.split('@')[0] || 'Usuario CUIDAR';
-
-    const account: StoredUserAccount = {
-      id: `usr-${Date.now()}`,
-      name: displayName,
-      email: cleanEmail,
-      password: String(password),
-      cityName: String(cityName || 'Buenos Aires'),
-      registeredAt: new Date().toISOString(),
-    };
-
-    serverUsers.set(cleanEmail, account);
-
-    return res.json({
-      user: {
-        id: account.id,
-        name: account.name,
-        email: account.email,
-        cityName: account.cityName,
-        registeredAt: account.registeredAt,
-      },
-    });
-  });
-
-  app.post('/api/auth/login', (req, res) => {
-    const { email, password } = req.body || {};
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      return res.status(400).json({ error: 'Ingresá un correo electrónico válido.' });
-    }
-    if (!password || String(password).length < 4) {
-      return res.status(400).json({ error: 'Ingresá tu contraseña.' });
-    }
-
-    const existing = serverUsers.get(cleanEmail);
-    if (existing) {
-      if (existing.password !== String(password)) {
-        return res
-          .status(401)
-          .json({ error: 'Contraseña incorrecta para esta cuenta.' });
-      }
-      return res.json({
-        user: {
-          id: existing.id,
-          name: existing.name,
-          email: existing.email,
-          cityName: existing.cityName,
-          registeredAt: existing.registeredAt,
-        },
-      });
-    }
-
-    // If account doesn't exist yet on this server instance, create & sign in seamlessly
-    const fallbackName = cleanEmail.split('@')[0];
-    const capitalizedName =
-      fallbackName.charAt(0).toUpperCase() + fallbackName.slice(1);
-    const created: StoredUserAccount = {
-      id: `usr-${Date.now()}`,
-      name: capitalizedName,
-      email: cleanEmail,
-      password: String(password),
-      cityName: 'Buenos Aires',
-      registeredAt: new Date().toISOString(),
-    };
-    serverUsers.set(cleanEmail, created);
-
-    return res.json({
-      user: {
-        id: created.id,
-        name: created.name,
-        email: created.email,
-        cityName: created.cityName,
-        registeredAt: created.registeredAt,
-      },
-    });
-  });
-
-  app.put('/api/auth/profile', (req, res) => {
-    const { email, name, cityName } = req.body || {};
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    const existing = serverUsers.get(cleanEmail);
-    if (existing) {
-      if (name) existing.name = String(name).trim();
-      if (cityName) existing.cityName = String(cityName).trim();
-      serverUsers.set(cleanEmail, existing);
-      return res.json({
-        user: {
-          id: existing.id,
-          name: existing.name,
-          email: existing.email,
-          cityName: existing.cityName,
-          registeredAt: existing.registeredAt,
-        },
-      });
-    }
-    return res.json({
-      user: {
-        name: String(name || 'Usuario CUIDAR').trim(),
-        email: cleanEmail || 'usuario@cuidar.ar',
-        cityName: String(cityName || 'Buenos Aires'),
-        registeredAt: new Date().toISOString(),
-      },
-    });
-  });
+  // 0. Accounts, sessions and per-user state (SQLite)
+  const store = new CuidarStore(
+    process.env.DATABASE_PATH || path.resolve(process.cwd(), 'data', 'cuidar.db')
+  );
+  app.use('/api', createAccountRouter(store, { secureCookies: IS_PRODUCTION }));
 
   // 1. Open-Meteo Smart Weather API Endpoint + Automatic City Resolution
   app.get('/api/weather', async (req, res) => {
@@ -387,29 +245,31 @@ async function startServer() {
   // 2. AI Visual Food Recognition & Shelf-Life Prediction Endpoint
   app.post('/api/analyze-food', analyzeLimiter, async (req, res) => {
     try {
+      const input = analyzeSchema.safeParse(req.body);
+      if (!input.success) {
+        return res.status(400).json({ error: 'Datos de escaneo inválidos.' });
+      }
       const {
         imageBase64,
-        mimeType = 'image/jpeg',
-        foodName = 'TOMATE',
-        cutState = 'Cortado',
-        ripenessLevel = 'Maduro',
-        storageCondition = 'Heladera (4°C)',
-        hoursSinceCut = 4,
-        ambientTempC = 22,
-        ambientHumidity = 64,
+        mimeType,
+        foodName,
+        cutState,
+        ripenessLevel,
+        storageCondition,
+        hoursSinceCut,
+        ambientTempC,
+        ambientHumidity,
         imageUrl,
-      } = req.body;
-
-      serverTotalScansCount += 1;
+      } = input.data;
 
       const basePrediction = computePredictionModel({
         foodName,
-        cutState: cutState as CutState,
-        ripenessLevel: ripenessLevel as RipenessState,
-        storageCondition: storageCondition as StorageCondition,
-        hoursSinceCut: Number(hoursSinceCut) || 0,
-        ambientTempC: Number(ambientTempC) || 22,
-        ambientHumidity: Number(ambientHumidity) || 64,
+        cutState,
+        ripenessLevel,
+        storageCondition,
+        hoursSinceCut,
+        ambientTempC,
+        ambientHumidity,
         imageUrl,
       });
 
@@ -559,131 +419,24 @@ Devolvé un JSON preciso con nombres argentinos (ej: TOMATE, PALTA HASS, FRUTILL
     }
   });
 
-  // 3. Inventory & Impact State Endpoints
-  app.get('/api/state', (_req, res) => {
-    res.json({
-      inventory: serverInventory,
-      impact: serverImpact,
-      totalScansCount: serverTotalScansCount,
-    });
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Recurso no encontrado.' });
   });
 
-  app.post('/api/inventory', (req, res) => {
-    const item = req.body as FoodAnalysisResult;
-    if (!item || !item.name) {
-      return res.status(400).json({ error: 'Datos de alimento inválidos' });
-    }
-    const newItem: FoodAnalysisResult = {
-      ...item,
-      id: item.id || `cuidar-${Date.now()}`,
-      scannedAt: item.scannedAt || new Date().toISOString(),
-    };
-    serverInventory = [newItem, ...serverInventory.filter((i) => i.id !== newItem.id)];
-    serverImpact.itemsTrackedCount += 1;
-    res.json({ inventory: serverInventory, impact: serverImpact });
-  });
-
-  // Update an inventory item's conservation condition, cut state, or ripeness in place
-  app.patch('/api/inventory/:id', (req, res) => {
-    const { id } = req.params;
-    const existing = serverInventory.find((i) => i.id === id);
-    if (!existing) {
-      return res.status(404).json({ error: 'Alimento no encontrado' });
-    }
-
-    const {
-      cutState = existing.cutState,
-      ripenessLevel = existing.analysis.ripenessLevel,
-      storageCondition = existing.analysis.conservationCondition,
-      hoursSinceCut = existing.hoursSinceCut,
-      ambientTempC = 22,
-      ambientHumidity = 64,
-    } = req.body || {};
-
-    const recalculated = computePredictionModel({
-      foodName: existing.name,
-      variety: existing.variety,
-      category: existing.category,
-      cutState: cutState as CutState,
-      ripenessLevel: ripenessLevel as RipenessState,
-      storageCondition: storageCondition as StorageCondition,
-      hoursSinceCut: cutState === 'Entero' ? 0 : Number(hoursSinceCut) || 0,
-      ambientTempC: Number(ambientTempC) || 22,
-      ambientHumidity: Number(ambientHumidity) || 64,
-      imageUrl: existing.imageUrl,
-    });
-
-    const updatedItem: FoodAnalysisResult = {
-      ...recalculated,
-      id: existing.id,
-      scannedAt: existing.scannedAt,
-    };
-
-    serverInventory = serverInventory.map((item) =>
-      item.id === id ? updatedItem : item
-    );
-
-    return res.json({ item: updatedItem, inventory: serverInventory });
-  });
-
-  // Recalculate all inventory items when ambient weather changes
-  app.post('/api/inventory/recalculate', (req, res) => {
-    const { ambientTempC = 22, ambientHumidity = 64 } = req.body || {};
-    serverInventory = serverInventory.map((item) => {
-      const recalc = computePredictionModel({
-        foodName: item.name,
-        variety: item.variety,
-        category: item.category,
-        cutState: item.cutState,
-        ripenessLevel: item.analysis.ripenessLevel,
-        storageCondition: item.analysis.conservationCondition,
-        hoursSinceCut: item.hoursSinceCut,
-        ambientTempC: Number(ambientTempC) || 22,
-        ambientHumidity: Number(ambientHumidity) || 64,
-        imageUrl: item.imageUrl,
+  app.use(
+    '/api',
+    (err: { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+      res.status(status).json({
+        error:
+          status === 413
+            ? 'El contenido enviado es demasiado grande.'
+            : status === 500
+            ? 'Error interno del servidor.'
+            : 'Solicitud inválida.',
       });
-      return {
-        ...recalc,
-        id: item.id,
-        scannedAt: item.scannedAt,
-      };
-    });
-    res.json({ inventory: serverInventory });
-  });
-
-  app.post('/api/inventory/:id/consume', (req, res) => {
-    const { id } = req.params;
-    const target = serverInventory.find((i) => i.id === id);
-    if (target) {
-      serverInventory = serverInventory.filter((i) => i.id !== id);
-      serverImpact.savedArs += target.estimatedValueArs || 1400;
-      serverImpact.savedKg = Number((serverImpact.savedKg + (target.estimatedWeightKg || 0.3)).toFixed(2));
-      serverImpact.itemsConsumedCount += 1;
-      serverImpact.avoidedWastePercent = Math.min(
-        98,
-        Math.round((serverImpact.itemsConsumedCount / Math.max(1, serverImpact.itemsTrackedCount)) * 100)
-      );
-      serverImpact.co2AvoidedKg = Number((serverImpact.savedKg * 2.5).toFixed(1));
-      serverImpact.waterSavedLiters = Math.round(serverImpact.savedKg * 210);
-      serverImpact.recentActions = [
-        {
-          id: `act-${Date.now()}`,
-          foodName: `${target.name} (${target.cutState})`,
-          savedArs: target.estimatedValueArs || 1400,
-          savedKg: target.estimatedWeightKg || 0.3,
-          timestamp: new Date().toISOString(),
-        },
-        ...serverImpact.recentActions.slice(0, 12),
-      ];
     }
-    res.json({ inventory: serverInventory, impact: serverImpact });
-  });
-
-  app.delete('/api/inventory/:id', (req, res) => {
-    const { id } = req.params;
-    serverInventory = serverInventory.filter((i) => i.id !== id);
-    res.json({ inventory: serverInventory, impact: serverImpact });
-  });
+  );
 
   if (!IS_PRODUCTION) {
     // Vite is only needed in development; imported lazily so production doesn't load it
