@@ -340,6 +340,6 @@ export function computePredictionModel(params: PredictionInputParams): FoodAnaly
     scannedAt: new Date().toISOString(),
     scientificDisclaimer:
       'Estimación orientativa basada en modelos higrotérmicos y de estado físico. No reemplaza análisis bromatológico de laboratorio.',
-    aiConfidence: 96,
+    analysisSource: 'local',
   };
 }

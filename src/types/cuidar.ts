@@ -41,7 +41,7 @@ export interface FoodAnalysisResult {
   imageUrl: string;
   scannedAt: string;
   scientificDisclaimer: string;
-  aiConfidence?: number;
+  analysisSource?: 'ia' | 'local';
 }
 
 export interface WeatherForecastDay {

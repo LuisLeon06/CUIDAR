@@ -61,3 +61,13 @@ El servidor usa el puerto que define Hostinger (`PORT`) y sirve la API completa.
 Copyright © 2026 Luis Emanuel Leon Arancibia. Todos los derechos reservados.
 
 Este repositorio es público solo para su visualización y la evaluación de la hackatón. No se permite usar, copiar, modificar, distribuir ni desplegar el código, ni usar la marca "CUIDAR", sin autorización escrita. Ver [LICENSE](./LICENSE).
+
+## Deploy con backend (Render)
+
+El repo incluye `render.yaml`. En Render: *New* → *Blueprint* → elegí este repositorio
+y cargá `GEMINI_API_KEY` cuando lo pida. Render compila con `npm run build` y arranca con `npm start`.
+
+Variables de entorno:
+
+- `GEMINI_API_KEY`: activa el análisis de la foto con IA. Sin ella se usa el modelo local.
+- `ANALYZE_RATE_LIMIT_PER_HOUR`: escaneos por IP por hora en `/api/analyze-food` (30 por defecto).

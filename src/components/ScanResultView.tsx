@@ -374,6 +374,11 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
           <ShieldAlert className="w-3.5 h-3.5 text-[#A8C4AE] shrink-0" />
           <span>{liveResult.scientificDisclaimer}</span>
         </div>
+        <p className="mt-1.5 pl-[22px] text-[11px] text-[#A0AAA4]">
+          {liveResult.analysisSource === 'ia'
+            ? 'Fuente: análisis de la imagen con IA.'
+            : 'Fuente: estimación por modelo local (sin análisis de imagen).'}
+        </p>
 
         {/* Primary Action & Secondary Reset */}
         <div className="mt-6 pt-4 border-t border-[#1C1F1E] flex flex-col sm:flex-row items-stretch sm:items-center gap-3">

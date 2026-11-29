@@ -1,4 +1,5 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -76,7 +77,7 @@ interface StoredUserAccount {
 
 const serverUsers = new Map<string, StoredUserAccount>();
 
-let serverTotalScansCount = 14;
+let serverTotalScansCount = 0;
 
 // Initial seeded inventory with realistic Argentine produce
 let serverInventory: FoodAnalysisResult[] = [
@@ -131,41 +132,29 @@ let serverInventory: FoodAnalysisResult[] = [
 ];
 
 let serverImpact: ImpactMetrics = {
-  savedArs: 28450,
-  savedKg: 6.8,
-  avoidedWastePercent: 89,
-  itemsConsumedCount: 19,
-  itemsTrackedCount: 23,
-  co2AvoidedKg: 17.0,
-  waterSavedLiters: 1420,
-  recentActions: [
-    {
-      id: 'act-1',
-      foodName: 'Tomate Platense (Cortado)',
-      savedArs: 1450,
-      savedKg: 0.35,
-      timestamp: new Date(Date.now() - 1000 * 60 * 60 * 5).toISOString(),
-    },
-    {
-      id: 'act-2',
-      foodName: 'Espinaca Orgánica',
-      savedArs: 1650,
-      savedKg: 0.3,
-      timestamp: new Date(Date.now() - 1000 * 60 * 60 * 26).toISOString(),
-    },
-    {
-      id: 'act-3',
-      foodName: 'Palta Hass Tucumana',
-      savedArs: 2300,
-      savedKg: 0.28,
-      timestamp: new Date(Date.now() - 1000 * 60 * 60 * 49).toISOString(),
-    },
-  ],
+  savedArs: 0,
+  savedKg: 0,
+  avoidedWastePercent: 0,
+  itemsConsumedCount: 0,
+  itemsTrackedCount: serverInventory.length,
+  co2AvoidedKg: 0,
+  waterSavedLiters: 0,
+  recentActions: [],
 };
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '15mb' }));
+  // Render/Railway/Hostinger sit behind one reverse proxy: needed for per-client rate limiting
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '4mb' }));
+
+  const analyzeLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000,
+    limit: Number(process.env.ANALYZE_RATE_LIMIT_PER_HOUR) || 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Alcanzaste el límite de escaneos por hora. Probá de nuevo más tarde.' },
+  });
 
   // 0. Real Authentication & Profile Endpoints
   app.post('/api/auth/register', (req, res) => {
@@ -396,7 +385,7 @@ async function startServer() {
   });
 
   // 2. AI Visual Food Recognition & Shelf-Life Prediction Endpoint
-  app.post('/api/analyze-food', async (req, res) => {
+  app.post('/api/analyze-food', analyzeLimiter, async (req, res) => {
     try {
       const {
         imageBase64,
@@ -550,7 +539,7 @@ Devolvé un JSON preciso con nombres argentinos (ej: TOMATE, PALTA HASS, FRUTILL
         estimatedWeightKg: Number(parsed.estimatedWeightKg) || basePrediction.estimatedWeightKg,
         estimatedValueArs: Number(parsed.estimatedValueArs) || basePrediction.estimatedValueArs,
         imageUrl: imageBase64 || imageUrl || basePrediction.imageUrl,
-        aiConfidence: 98,
+        analysisSource: 'ia',
       };
 
       res.json(enrichedResult);

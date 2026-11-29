@@ -24,6 +24,7 @@ import {
   BOTANICAL_PROFILES,
   computePredictionModel,
 } from './lib/predictionEngine.ts';
+import { compressImageDataUrl } from './lib/imageCompression.ts';
 import { fetchWeatherDirect, detectDeviceLocationAuto } from './lib/clientWeather.ts';
 import { CoverScreen, WelcomeScreen } from './components/WelcomeScreen.tsx';
 import { ScannerPanel } from './components/ScannerPanel.tsx';
@@ -115,36 +116,14 @@ const INITIAL_INVENTORY: FoodAnalysisResult[] = [
 ];
 
 const INITIAL_IMPACT: ImpactMetrics = {
-  savedArs: 28450,
-  savedKg: 6.8,
-  avoidedWastePercent: 89,
-  itemsConsumedCount: 19,
-  itemsTrackedCount: 23,
-  co2AvoidedKg: 17.0,
-  waterSavedLiters: 1420,
-  recentActions: [
-    {
-      id: 'act-1',
-      foodName: 'Tomate Platense (Cortado)',
-      savedArs: 1450,
-      savedKg: 0.35,
-      timestamp: new Date(Date.now() - 1000 * 60 * 60 * 5).toISOString(),
-    },
-    {
-      id: 'act-2',
-      foodName: 'Espinaca Orgánica',
-      savedArs: 1650,
-      savedKg: 0.3,
-      timestamp: new Date(Date.now() - 1000 * 60 * 60 * 26).toISOString(),
-    },
-    {
-      id: 'act-3',
-      foodName: 'Palta Hass Tucumana',
-      savedArs: 2300,
-      savedKg: 0.28,
-      timestamp: new Date(Date.now() - 1000 * 60 * 60 * 49).toISOString(),
-    },
-  ],
+  savedArs: 0,
+  savedKg: 0,
+  avoidedWastePercent: 0,
+  itemsConsumedCount: 0,
+  itemsTrackedCount: INITIAL_INVENTORY.length,
+  co2AvoidedKg: 0,
+  waterSavedLiters: 0,
+  recentActions: [],
 };
 
 export default function App() {
@@ -207,7 +186,7 @@ export default function App() {
     } catch {
       // ignore
     }
-    return 14;
+    return 0;
   });
 
   const [inventory, setInventory] = useState<FoodAnalysisResult[]>(() => {
@@ -450,7 +429,12 @@ export default function App() {
     setTotalScansCount((prev) => prev + 1);
   };
 
-  const handleSaveToInventory = async (item: FoodAnalysisResult) => {
+  const handleSaveToInventory = async (scanned: FoodAnalysisResult) => {
+    // Full photos would exhaust the ~5 MB localStorage quota after a few scans
+    const item: FoodAnalysisResult = {
+      ...scanned,
+      imageUrl: await compressImageDataUrl(scanned.imageUrl, 320, 0.6),
+    };
     setInventory((prev) => [item, ...prev.filter((i) => i.id !== item.id)]);
     setImpact((prev) => ({
       ...prev,

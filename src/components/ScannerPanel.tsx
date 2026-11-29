@@ -20,6 +20,7 @@ import {
   ThermalReferenceMode,
 } from '../types/cuidar.ts';
 import { BOTANICAL_PROFILES, computePredictionModel } from '../lib/predictionEngine.ts';
+import { compressImageDataUrl } from '../lib/imageCompression.ts';
 import { ScanResultView } from './ScanResultView.tsx';
 import { ScrollReveal } from './ScrollReveal.tsx';
 
@@ -207,10 +208,12 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async (ev) => {
-      const base64Str = ev.target?.result as string;
-      if (base64Str) {
+      const original = ev.target?.result as string;
+      if (original) {
+        const base64Str = await compressImageDataUrl(original, 1024, 0.7);
+        const mime = base64Str === original ? file.type || 'image/jpeg' : 'image/jpeg';
         setPreviewImage(base64Str);
-        await executeScanAnalysis(base64Str, file.type || 'image/jpeg');
+        await executeScanAnalysis(base64Str, mime);
       }
     };
     reader.readAsDataURL(file);
